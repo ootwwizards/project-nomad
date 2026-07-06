@@ -1,0 +1,60 @@
+name: Graphify Auto-Update
+
+on:
+  push:
+    branches: [main]
+
+jobs:
+  update-graph:
+    runs-on: ubuntu-latest
+    if: "!contains(github.event.head_commit.message, '[skip graphify]')"
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Skip if only graphify-out changed
+        id: gate
+        run: |
+          CHANGED=$(git diff --name-only HEAD~1 HEAD || true)
+          NON_GRAPH=$(echo "$CHANGED" | grep -v '^graphify-out/' || true)
+          if [ -z "$NON_GRAPH" ]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-python@v5
+        if: steps.gate.outputs.run == 'true'
+        with:
+          python-version: '3.12'
+
+      - name: Install graphify and update the graph (AST-only, no LLM/API key needed)
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          pip install graphifyy
+          graphify update . || true
+
+      - name: Open PR if the graph actually changed
+        if: steps.gate.outputs.run == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if git diff --quiet -- graphify-out/; then
+            echo "No graph changes."
+            exit 0
+          fi
+          BRANCH="graphify/auto-update-${{ github.run_id }}"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git add graphify-out/
+          git commit -m "chore(graphify): update knowledge graph [skip graphify]"
+          git push origin "$BRANCH"
+          gh pr create \
+            --title "chore(graphify): auto-update knowledge graph [skip graphify]" \
+            --body "Automated graphify knowledge-graph refresh after a merge to main. AST-only rebuild (no LLM/API calls involved) — reflects the latest code structure." \
+            --base main --head "$BRANCH"
